@@ -19,15 +19,17 @@ Fields
     min_age   hours; files modified more recently are left alone
     admin     needs an elevated process
     note      shown in the UI
+    markers   deep "tree" rules only: the folder counts only when one of these files sits
+              next to it, and each match is listed (and ticked) on its own
 """
 
 SAFE, REVIEW = "safe", "review"
 
 
 def R(id, cat, label, paths, action="contents", risk=SAFE, procs=(), min_age=0,
-      admin=False, note=""):
+      admin=False, note="", markers=()):
     return dict(id=id, cat=cat, label=label, paths=list(paths), action=action, risk=risk,
-                procs=[p.lower() for p in procs], min_age=min_age, admin=admin, note=note)
+                procs=[p.lower() for p in procs], min_age=min_age, admin=admin, note=note, markers=tuple(markers))
 
 
 _CHROMIUM = ("Cache", "Code Cache", "GPUCache", "DawnWebGPUCache", "DawnGraphiteCache",
@@ -91,8 +93,8 @@ SYSTEM_RULES = [
     R("npm", "Developer caches", "npm / npx cache",
       [r"%LOCALAPPDATA%\npm-cache\_cacache", r"%LOCALAPPDATA%\npm-cache\_npx", r"%APPDATA%\npm-cache"],
       procs=["node.exe"]),
-    R("pip", "Developer caches", "pip / uv caches", [r"%LOCALAPPDATA%\pip\Cache", r"%LOCALAPPDATA%\uv\cache"],
-      procs=["uv.exe"]),
+    R("pip", "Developer caches", "pip cache", [r"%LOCALAPPDATA%\pip\Cache"], procs=["pip.exe"]),
+    R("uv", "Developer caches", "uv cache", [r"%LOCALAPPDATA%\uv\cache"], procs=["uv.exe", "uvx.exe"]),
     R("yarn", "Developer caches", "Yarn / pnpm / Bun / node-gyp caches",
       [r"%LOCALAPPDATA%\Yarn\Cache", r"%LOCALAPPDATA%\pnpm-cache", r"%LOCALAPPDATA%\pnpm\store",
        r"%USERPROFILE%\.bun\install\cache", r"%LOCALAPPDATA%\node-gyp"], procs=["node.exe", "bun.exe"]),
@@ -186,9 +188,24 @@ DEEP_RULES = [
     R("dumps", "Found on drive", "Crash / heap dump files (*.dmp, *.hprof)", ["*.dmp", "*.hprof"], action="files",
       risk=REVIEW, note="Crash dumps are only needed while diagnosing a crash. Check none are kept on purpose."),
     R("thumbs", "Found on drive", "Thumbs.db / .DS_Store", ["Thumbs.db", ".DS_Store"], action="files"),
-    R("node_modules", "Found on drive", "node_modules folders (restored by npm install)", ["node_modules"],
+    R("node_modules", "Project build output", "node_modules folders (restored by npm install)", ["node_modules"],
       action="tree", risk=REVIEW,
-      note="Only folders next to a package.json, outside app installs. Re-run npm install afterwards."),
+      note="Only folders next to a package.json, outside app installs. Re-run npm install afterwards.",
+      markers=["package.json"]),
+    R("next_build", "Project build output", ".next folders (Next.js build)", [".next"], action="tree", risk=REVIEW,
+      note="Recreated by the next build.", markers=["package.json"]),
+    R("gradle_build", "Project build output", "Gradle 'build' folders", ["build"], action="tree", risk=REVIEW,
+      note="Only next to build.gradle. Recreated by the next build; copy out any APK you still need.",
+      markers=["build.gradle", "build.gradle.kts"]),
+    R("cargo_target", "Project build output", "Rust / Maven 'target' folders", ["target"], action="tree",
+      risk=REVIEW, note="Only next to Cargo.toml or pom.xml. Recreated by the next build.",
+      markers=["Cargo.toml", "pom.xml"]),
+    R("venv", "Project build output", "Python virtual environments (.venv)", [".venv"], action="tree", risk=REVIEW,
+      note="Only next to requirements.txt or pyproject.toml. Packages installed by hand are lost.",
+      markers=["requirements.txt", "pyproject.toml"]),
+    R("partial", "Found on drive", "Unfinished downloads older than 7 days",
+      ["*.crdownload", "*.fdmdownload", "*.partial"], action="files", risk=REVIEW, min_age=24 * 7,
+      note="Half-downloaded files. Keep them if you still plan to resume the download."),
     R("old_tmp", "Found on drive", "*.tmp files older than 7 days", ["*.tmp"], action="files", risk=REVIEW,
       min_age=24 * 7),
     R("tool_caches", "Found on drive", "Test / lint caches (.pytest_cache, .mypy_cache, .ruff_cache)",

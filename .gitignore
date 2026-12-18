@@ -8,6 +8,7 @@ venv/
 build/
 dist/
 *.spec
+!packaging/custodian.spec
 
 # Local-only material (machine-specific scan reports and old scripts)
 legacy/

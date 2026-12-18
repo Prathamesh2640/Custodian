@@ -105,8 +105,6 @@ QPushButton[danger="true"] {{ color: #1C0B08; background: {RED}; border: 1px sol
 QPushButton[danger="true"]:hover {{ background: #FF8B7B; border-color: #FF8B7B; }}
 QPushButton[primary="true"]:disabled, QPushButton[danger="true"]:disabled {{
     background: #223A3F; border-color: #223A3F; color: {FAINT}; }}
-QPushButton[seg="true"] {{ border-radius: 0; padding: 6px 14px; }}
-QPushButton[seg="true"]:checked {{ background: {TEXT}; border-color: {TEXT}; color: {INK}; font-weight: 600; }}
 QPushButton[chip="true"] {{ border-radius: 14px; padding: 5px 14px; color: {MUTED}; }}
 QPushButton[chip="true"]:checked {{ background: {PANEL2}; border-color: {ACCENT}; color: {TEXT}; }}
 QPushButton[link="true"] {{ border: none; background: transparent; color: {ACCENT}; text-align: left; padding: 0; }}

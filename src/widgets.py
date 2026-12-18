@@ -265,7 +265,7 @@ class MetricCard(QFrame):
 class DriveCard(QFrame):
     """Live drive tile: big free-space figure, segmented level bar, and a note when free space changes."""
 
-    def __init__(self, drive):
+    def __init__(self, drive, on_open):
         super().__init__()
         self.setProperty("card", True)
         self.root = drive.root
@@ -297,6 +297,13 @@ class DriveCard(QFrame):
         self.badge = label("")
         foot.addWidget(self.badge)
         lay.addLayout(foot)
+        actions = QHBoxLayout()
+        for text, key, primary in (("Clean junk", "cleanup", True), ("What's using space?", "space", False)):
+            b = button(text, primary=primary)
+            b.clicked.connect(lambda _=False, k=key: on_open(self.root, k))
+            actions.addWidget(b)
+        actions.addStretch(1)
+        lay.addLayout(actions)
         self.fade = QTimer(self)
         self.fade.setSingleShot(True)
         self.fade.setInterval(8000)

@@ -506,7 +506,6 @@ RECYCLE_RULE = rules.R("recycle_bin", "Recycle Bin", "Recycle Bin on this drive"
                        note="Open the Recycle Bin and restore anything you still need first. Emptying is permanent.")
 FILE_RULE = rules.R("user_file", "Files", "File", [], action="userfile", risk=rules.REVIEW)
 DUP_RULE = rules.R("duplicate", "Duplicates", "Duplicate copy", [], action="userfile", risk=rules.REVIEW)
-NODE_RULE = next(r for r in rules.DEEP_RULES if r["id"] == "node_modules")
 
 TOP_PRUNE = {"windows", "program files", "program files (x86)", "programdata", "$recycle.bin",
              "system volume information", "recovery", "config.msi", "boot", "efi", "$winreagent",
@@ -535,12 +534,13 @@ def is_user_rule(rule):
     return any(v in t.upper() for t in rule["paths"] for v in USER_VARS)
 
 
-def _node_modules_ok(path):
+def _project_output_ok(path, markers):
+    """True for a build/dependency folder of the user's own project, not one inside an app install."""
     parent = os.path.dirname(path)
     parts = [s.lower() for s in parent.split("\\")]
     if any(s.startswith(".") or s in APP_DIRS or s == "node_modules" for s in parts):
         return False
-    return os.path.isfile(os.path.join(parent, "package.json"))
+    return any(os.path.isfile(os.path.join(parent, m)) for m in markers)
 
 
 def iter_drive(start, cancel, stats=_NULL_STATS, on_dir=None):
@@ -644,9 +644,9 @@ def scan(root, guard, cancel, progress=lambda text, frac=None: None, deep=True, 
 def _deep_scan(start, guard, cancel, res, stats=_NULL_STATS):
     dir_rules = {n.lower(): r for r in rules.DEEP_RULES if r["action"] == "tree" for n in r["paths"]}
     file_rules = [(n.lower(), r) for r in rules.DEEP_RULES if r["action"] == "files" for n in r["paths"]]
-    found = {r["id"]: Item(r, []) for r in rules.DEEP_RULES if r["id"] != "node_modules"}
+    found = {r["id"]: Item(r, []) for r in rules.DEEP_RULES if not r["markers"]}
     claimed = {norm(p) for i in res.items for p in i.paths}   # already covered by a system rule
-    node_modules = []
+    projects = []   # (rule, folder): listed one by one
     now = time.time()
 
     def on_dir(path, name):
@@ -655,10 +655,10 @@ def _deep_scan(start, guard, cancel, res, stats=_NULL_STATS):
         rule = dir_rules.get(name)
         if not rule or guard.check(path):
             return False
-        if rule["id"] == "node_modules":
-            if not _node_modules_ok(path):
+        if rule["markers"]:
+            if not _project_output_ok(path, rule["markers"]):
                 return False
-            node_modules.append(path)
+            projects.append((rule, path))
         else:
             found[rule["id"]].paths.append(path)
         return True
@@ -683,11 +683,49 @@ def _deep_scan(start, guard, cancel, res, stats=_NULL_STATS):
                 s, f = measure(p, cancel, stats=stats)
                 item.size += s
                 item.files += f
-    for p in node_modules:
+    for rule, p in projects:
         s, f = measure(p, cancel, stats=stats)
         if s:
-            res.items.append(Item(NODE_RULE, [p], s, f))
+            res.items.append(Item(rule, [p], s, f))
     res.items.extend(i for i in found.values() if i.size > 0)
+
+
+# --------------------------------------------------------------------------- space usage
+
+BIG_FILE = 50 << 20
+
+
+def folder_sizes(root, cancel, stats=_NULL_STATS):
+    """Read-only map of what uses space: {folder: [bytes, files, subfolders, [(bytes, file)] of big files]}.
+
+    Keys use the plain (not extended-length) form. Junctions and symlinks are not followed.
+    """
+    tree = {}
+
+    def node(path):
+        return tree.setdefault(path, [0, 0, [], []])
+
+    for path, kind, st in walk(root, cancel):
+        path = unlp(path)
+        if kind == "file":
+            n = node(os.path.dirname(path))
+            n[0] += st.st_size
+            n[1] += 1
+            stats.files += 1
+            stats.found += st.st_size
+            if st.st_size >= BIG_FILE:
+                n[3].append((st.st_size, path))
+        elif kind == "dir":                    # yielded after its contents, so its totals are final
+            n = node(path)
+            stats.dirs += 1
+            stats.current = path
+            parent = os.path.dirname(path)
+            if parent != path:
+                up = node(parent)
+                up[0] += n[0]
+                up[1] += n[1]
+                up[2].append(path)
+    return tree
 
 
 # --------------------------------------------------------------------------- personal files

@@ -2,13 +2,14 @@
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
 from datetime import datetime
 
 from PySide6.QtCore import QDir, QLockFile, QObject, QSettings, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QImage, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame,
                                QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu,
                                QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSpinBox,
@@ -19,17 +20,16 @@ import knowledge
 import monitor
 import rules
 import theme
-from widgets import (ConfirmDialog, DriveCard, HazardBar, MetricCard, PulseDot, button, card, label, number,
-                     pill)
+from widgets import ConfirmDialog, DriveCard, HazardBar, MetricCard, PulseDot, button, card, label, pill
 
 APP = "Custodian"
-VERSION = "1.1.1"
+VERSION = "2.0.0"
 BASE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 ICON = os.path.join(BASE, "icon.ico")
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), APP)
 LOG_DIR = os.path.join(DATA_DIR, "logs")
 
-GLYPH = dict(home="", clean="", files="", dupes="", guide="", log="",
+GLYPH = dict(space="\uEB05", home="", clean="", files="", dupes="", guide="", log="",
              shield="", check="", warn="", info="")
 
 
@@ -107,8 +107,8 @@ class Page(QWidget):
 
 
 class ActionBar(QFrame):
-    """Selected total, delete mode (Permanent / Recycle Bin) and the destructive button."""
-    RECYCLE_TIP = "Move to the Recycle Bin. Recoverable, but space is only freed when the bin is emptied."
+    """Selected total, the Recycle Bin switch and the destructive button."""
+    RECYCLE_TIP = "Ticked: recoverable, but space is only freed when the bin is emptied. Unticked: gone for good."
 
     def __init__(self, verb, recycle_default):
         super().__init__()
@@ -118,21 +118,12 @@ class ActionBar(QFrame):
         self.selected = label("Nothing selected", size=13, bold=True)
         lay.addWidget(self.selected)
         lay.addStretch(1)
-        lay.addWidget(label("Delete mode", muted=True))
-        self.permanent = QPushButton("Permanent")
-        self.recycle = QPushButton("Recycle Bin")
-        self.group = QButtonGroup(self)
-        for b in (self.permanent, self.recycle):
-            b.setCheckable(True)
-            b.setProperty("seg", True)
-            b.setCursor(Qt.PointingHandCursor)
-            self.group.addButton(b)
-            lay.addWidget(b)
-        self.permanent.setToolTip("Delete immediately and free the space now. Cannot be undone.")
+        self.recycle = QCheckBox("Move to Recycle Bin (can be undone)")
         self.recycle.setToolTip(self.RECYCLE_TIP)
+        self.recycle.setChecked(recycle_default)
         self.recycle_default = recycle_default
-        (self.recycle if recycle_default else self.permanent).setChecked(True)
-        lay.addSpacing(10)
+        lay.addWidget(self.recycle)
+        lay.addSpacing(16)
         self.go = button(verb, danger=True)
         self.go.setEnabled(False)
         lay.addWidget(self.go)
@@ -144,12 +135,9 @@ class ActionBar(QFrame):
     def set_drive(self, drive):
         ok = bool(drive) and engine.has_recycle_bin(drive.root)
         self.recycle.setEnabled(ok)
-        if ok:
-            self.recycle.setToolTip(self.RECYCLE_TIP)
-            (self.recycle if self.recycle_default else self.permanent).setChecked(True)
-        else:
-            self.permanent.setChecked(True)
-            self.recycle.setToolTip("This drive has no Recycle Bin (removable drive). Deletion is permanent.")
+        self.recycle.setChecked(ok and self.recycle_default)
+        self.recycle.setToolTip(self.RECYCLE_TIP if ok else
+                                "This drive has no Recycle Bin (removable drive). Deletion is permanent.")
 
     def set_selection(self, items, enabled):
         size = sum(i.size for i in items)
@@ -290,13 +278,32 @@ class ResultsPage(Page):
             msg += " (" + ", ".join(extra) + ")"
         self.win.log("RESULT " + msg)
         self.win.session_freed += gained
-        self.clear(msg + ". Scan again to see what is left.")
         self.win.refresh_drives()
         self.win.flash(msg, theme.MINT if not out["errors"] and not out["refused"] else theme.AMBER)
+        self.after_clean(msg)
+
+    def after_clean(self, msg):
+        """Drop rows whose files are gone, so the rest can be worked on without another scan."""
+        gone = set()
+        t = self.tree
+        t.blockSignals(True)
+        for node in list(self.nodes()):
+            item = node.data(0, Qt.UserRole)
+            if item is not None and not any(os.path.lexists(engine.lp(p)) for p in item.paths):
+                gone.add(id(item))
+                (node.parent() or t.invisibleRootItem()).removeChild(node)
+        for i in reversed(range(t.topLevelItemCount())):     # a set with one copy left is not a duplicate
+            head = t.topLevelItem(i)
+            if head.data(0, Qt.UserRole) is None and head.childCount() < 2:
+                t.takeTopLevelItem(i)
+        t.blockSignals(False)
+        self.result.items = [i for i in self.result.items if id(i) not in gone]
+        self.summary.setText(msg + ".")
+        self.refresh_selection()
 
 
 class CleanupPage(ResultsPage):
-    title, subtitle, glyph = "Cleanup", "Junk, caches and leftovers on the selected drive", GLYPH["clean"]
+    title, subtitle, glyph = "Clean junk", "Scan, check the ticks, press Clean selected", GLYPH["clean"]
     verb, recycle_default = "Clean selected", False
 
     def __init__(self, win):
@@ -319,13 +326,13 @@ class CleanupPage(ResultsPage):
         top.addStretch(1)
         for text, fn in (("Select safe", lambda: self.set_all(Qt.Checked, lambda i: i.rule["risk"] == rules.SAFE)),
                          ("Select all", lambda: self.set_all(Qt.Checked)),
-                         ("Select none", lambda: self.set_all(Qt.Unchecked)),
-                         ("Expand / collapse", self.toggle_expand)):
+                         ("Select none", lambda: self.set_all(Qt.Unchecked))):
             b = button(text)
             b.clicked.connect(fn)
             top.addWidget(b)
         self.lay.addLayout(top)
-        self.summary = label("Press Scan. Scanning is read-only and never deletes anything.", muted=True)
+        self.note = ""
+        self.summary = label("Press Scan drive. Scanning is read-only and never deletes anything.", muted=True)
         self.lay.addWidget(self.summary)
         self.tree = make_tree(["Item", "Size", "Files", "Risk", "Details"], 400)
         self.lay.addWidget(self.tree, 1)
@@ -348,10 +355,6 @@ class CleanupPage(ResultsPage):
             self.tree.viewport().update()
         super().refresh_selection()
 
-    def toggle_expand(self):
-        expand = not any(self.tree.topLevelItem(i).isExpanded() for i in range(self.tree.topLevelItemCount()))
-        (self.tree.expandAll if expand else self.tree.collapseAll)()
-
     def scan(self):
         win = self.win
         if win.busy() or not win.drive:
@@ -367,6 +370,10 @@ class CleanupPage(ResultsPage):
                      lambda: (engine.scan(root, guard, win.cancel, win.progress, deep=deep, admin=win.admin,
                                           all_users=users, stats=win.stats), guard), self.scanned)
 
+    def after_clean(self, msg):
+        self.note = msg + ". "
+        self.scan()                      # sizes and locks changed: show the real state
+
     def scanned(self, payload):
         self.result, self.guard = payload
         res = self.result
@@ -377,7 +384,8 @@ class CleanupPage(ResultsPage):
         text = (f"Found {engine.fmt_size(total)} in {len(res.items)} items ({engine.fmt_size(safe)} marked safe) "
                 f"in {res.seconds:.0f}s.")
         if blocked:
-            text += f"  {blocked} blocked: close the named apps or restart as administrator, then scan again."
+            text += f"  {blocked} can't be cleaned yet: see the last group."
+        text, self.note = self.note + text, ""
         self.summary.setText(text)
         self.win.log(text)
         self.refresh_selection()
@@ -388,15 +396,17 @@ class CleanupPage(ResultsPage):
         t.blockSignals(True)
         t.clear()
         cats = {}
-        for item in sorted(items, key=lambda i: (i.rule["cat"], -i.size)):
-            cat = cats.get(item.rule["cat"])
+        blocked_cat = "Blocked for now (app open or needs admin)"
+        for item in sorted(items, key=lambda i: (bool(i.blocked), i.rule["cat"], -i.size)):
+            key = blocked_cat if item.blocked else item.rule["cat"]
+            cat = cats.get(key)
             if cat is None:
-                cat = cats[item.rule["cat"]] = QTreeWidgetItem(t, [item.rule["cat"]])
+                cat = cats[key] = QTreeWidgetItem(t, [key])
                 cat.setFlags(cat.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsAutoTristate)
                 f = cat.font(0)
                 f.setBold(True)
                 cat.setFont(0, f)
-            name = item.where if item.rule["id"] == "node_modules" else item.label
+            name = item.where if item.rule["markers"] else item.label
             safe = item.rule["risk"] == rules.SAFE
             leaf = QTreeWidgetItem(cat, [name, engine.fmt_size(item.size), f"{item.files:,}", "Safe" if safe else "Review",
                                   item.rule["note"] or item.where])
@@ -431,7 +441,7 @@ class CleanupPage(ResultsPage):
 
 
 class FilesPage(ResultsPage):
-    title, subtitle, glyph = "Large & old files", "Your biggest and most forgotten files", GLYPH["files"]
+    title, subtitle, glyph = "Large files", "Your biggest and most forgotten files", GLYPH["files"]
     verb, recycle_default, personal = "Delete selected", True, True
 
     def __init__(self, win):
@@ -616,8 +626,108 @@ class DuplicatesPage(ResultsPage):
         self.win.flash(f"{len(groups):,} duplicate sets, {engine.fmt_size(waste)} reclaimable", theme.SKY)
 
 
+class SpacePage(Page):
+    title, subtitle, glyph = "Space usage", "Which folders fill the drive (look only, nothing is deleted)", GLYPH["space"]
+    SMALL = 1 << 20
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.data, self.root = None, None
+        top = QHBoxLayout()
+        self.scan_btn = button("Measure drive", primary=True, tip="Read-only. (F5)")
+        self.scan_btn.clicked.connect(self.scan)
+        top.addWidget(self.scan_btn)
+        top.addStretch(1)
+        self.lay.addLayout(top)
+        self.summary = label("Shows the biggest folders first. Open a row to look inside, double-click to open it "
+                             "in Explorer.", muted=True)
+        self.lay.addWidget(self.summary)
+        self.tree = make_tree(["Folder or file", "Size", "Share of parent", "Files"], 520)
+        self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tree.itemExpanded.connect(self.expand)
+        self.tree.itemDoubleClicked.connect(lambda node, _: node.childCount() or self.open(node))
+        self.tree.customContextMenuRequested.connect(self.context_menu)
+        self.lay.addWidget(self.tree, 1)
+
+    def on_busy(self, busy):
+        self.scan_btn.setEnabled(not busy)
+
+    def on_drive(self, drive):
+        if self.root and (not drive or drive.root != self.root):
+            self.data = self.root = None
+            self.tree.clear()
+            self.summary.setText("Drive changed. Measure again.")
+
+    def scan(self):
+        win = self.win
+        if win.busy() or not win.drive:
+            return
+        root = win.drive.root
+        self.data = self.root = None
+        self.tree.clear()
+        self.summary.setText(f"Measuring {root[:2]} …")
+        win.log(f"Space usage measured on {root}")
+        win.run_task("Measuring folders", lambda: (root, engine.folder_sizes(root, win.cancel, win.stats)),
+                     self.scanned)
+
+    def scanned(self, payload):
+        self.root, self.data = payload
+        top = self.data.get(self.root, [0, 0, [], []])
+        self.fill(self.tree.invisibleRootItem(), self.root)
+        hidden = max(self.win.drive.total - self.win.drive.free - top[0], 0) if self.win.drive else 0
+        text = f"{engine.fmt_size(top[0])} in {top[1]:,} files on {self.root[:2]}."
+        if hidden > 1 << 30:
+            text += (f"  Another {engine.fmt_size(hidden)} is used by Windows internals"
+                     + ("." if self.win.admin else " and folders only an administrator can read."))
+        self.summary.setText(text)
+        self.win.flash(f"{self.root[:2]} measured, {engine.fmt_size(top[0])} in files", theme.SKY)
+
+    def fill(self, parent, path):
+        size, _, subfolders, big = self.data[path]
+        rows = [(self.data[f][0], self.data[f][1], f, True) for f in subfolders]
+        rows += [(s, 1, f, False) for s, f in big]
+        rest = size - sum(r[0] for r in rows if r[0] >= self.SMALL)
+        for bytes_, files, child, folder in sorted(rows, reverse=True):
+            if bytes_ < self.SMALL:
+                break
+            node = self.row(parent, os.path.basename(child), bytes_, size, files)
+            node.setData(0, Qt.UserRole, child)
+            if folder:
+                node.setData(0, Qt.UserRole + 1, True)
+                node.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)
+        if rest >= self.SMALL:
+            self.row(parent, "Smaller files and folders", rest, size, None).setForeground(0, QColor(theme.MUTED))
+
+    def row(self, parent, name, size, total, files):
+        share = size / total if total else 0
+        node = QTreeWidgetItem(parent, [name, engine.fmt_size(size),
+                                        f"{share:.0%}   {'█' * round(share * 20)}",
+                                        f"{files:,}" if files else ""])
+        node.setTextAlignment(1, Qt.AlignRight | Qt.AlignVCenter)
+        node.setForeground(2, QColor(theme.ACCENT))
+        return node
+
+    def expand(self, node):
+        if node.data(0, Qt.UserRole + 1) and not node.childCount():
+            self.fill(node, node.data(0, Qt.UserRole))
+
+    def open(self, node):
+        path = node.data(0, Qt.UserRole)
+        if path:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path if os.path.isdir(path) else os.path.dirname(path)))
+
+    def context_menu(self, pos):
+        node = self.tree.itemAt(pos)
+        if not node or not node.data(0, Qt.UserRole):
+            return
+        menu = QMenu(self)
+        menu.addAction("Open in Explorer", lambda: self.open(node))
+        menu.addAction("Copy path", lambda: QGuiApplication.clipboard().setText(node.data(0, Qt.UserRole)))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+
 class DashboardPage(Page):
-    title, subtitle, glyph = "Dashboard", "Live view of your drives and machine", GLYPH["home"]
+    title, subtitle, glyph = "Home", "Your drives, and what to do next", GLYPH["home"]
 
     def __init__(self, win):
         super().__init__(win)
@@ -636,18 +746,8 @@ class DashboardPage(Page):
         self.body.addLayout(self.drive_grid)
         self.cards = {}
 
-        self.body.addWidget(label("Live activity", h2=True))
-        row = QHBoxLayout()
-        row.setSpacing(14)
-        self.cpu = MetricCard("Processor", theme.ACCENT, 100)
-        self.ram = MetricCard("Memory", theme.SKY, 100)
-        self.disk = MetricCard("Disk activity", theme.MINT)
-        for m in (self.cpu, self.ram, self.disk):
-            row.addWidget(m)
-        self.body.addLayout(row)
-
         head = QHBoxLayout()
-        head.addWidget(label("Recommendations", h2=True))
+        head.addWidget(label("What to do next", h2=True))
         self.rec_status = label("", muted=True)
         head.addWidget(self.rec_status)
         head.addStretch(1)
@@ -658,6 +758,16 @@ class DashboardPage(Page):
         self.recs = QVBoxLayout()
         self.recs.setSpacing(10)
         self.body.addLayout(self.recs)
+        self.body.addWidget(label("Live activity", h2=True))
+        row = QHBoxLayout()
+        row.setSpacing(14)
+        self.cpu = MetricCard("Processor", theme.ACCENT, 100)
+        self.ram = MetricCard("Memory", theme.SKY, 100)
+        self.disk = MetricCard("Disk activity", theme.MINT)
+        for m in (self.cpu, self.ram, self.disk):
+            row.addWidget(m)
+        self.body.addLayout(row)
+
         self.body.addStretch(1)
         win.bus.recs.connect(self.show_recs)
 
@@ -668,11 +778,14 @@ class DashboardPage(Page):
                 c.setParent(None)
             self.cards = {}
             for n, d in enumerate(drives):
-                self.cards[d.root] = DriveCard(d)
+                self.cards[d.root] = DriveCard(d, self.open_drive)
                 self.drive_grid.addWidget(self.cards[d.root], n // 3, n % 3)
         else:
             for d in drives:
                 self.cards[d.root].update_drive(d)
+
+    def open_drive(self, root, key):
+        self.win.do_action(dict(kind="page", page=key, drive=root, scan=True))
 
     def update_metrics(self, s):
         self.cpu.update_value(s["cpu"], f"{s['cpu']:.0f}%", "all cores")
@@ -709,7 +822,7 @@ class DashboardPage(Page):
 
 
 class GuidePage(Page):
-    title, subtitle, glyph = "Toolbox & Guide", "Every cleaning procedure, explained and one click away", GLYPH["guide"]
+    title, subtitle, glyph = "Tools & guide", "Deeper Windows cleanups, explained step by step", GLYPH["guide"]
 
     def __init__(self, win):
         super().__init__(win)
@@ -810,7 +923,7 @@ class GuidePage(Page):
 
 
 class LogPage(Page):
-    title, subtitle, glyph = "Activity", "Everything Custodian did, also saved to disk", GLYPH["log"]
+    title, subtitle, glyph = "History", "Everything Custodian did, also saved to disk", GLYPH["log"]
 
     def __init__(self, win):
         super().__init__(win)
@@ -843,7 +956,7 @@ class LogPage(Page):
 
 # =============================================================================== window
 
-PAGES = (("dashboard", DashboardPage), ("cleanup", CleanupPage), ("files", FilesPage),
+PAGES = (("dashboard", DashboardPage), ("cleanup", CleanupPage), ("space", SpacePage), ("files", FilesPage),
          ("duplicates", DuplicatesPage), ("guide", GuidePage), ("log", LogPage))
 
 
@@ -980,18 +1093,6 @@ class Main(QMainWindow):
         col.addWidget(self.page_sub)
         lay.addLayout(col)
         lay.addStretch(1)
-        self.readings = {}
-        for key, name, color in (("cpu", "CPU", theme.ACCENT), ("ram", "Memory", theme.SKY),
-                                 ("disk", "Disk", theme.MINT)):
-            col = QVBoxLayout()
-            col.setSpacing(0)
-            value = number("-", 22, color)
-            col.addWidget(value, 0, Qt.AlignRight)
-            col.addWidget(label(name, muted=True), 0, Qt.AlignRight)
-            self.readings[key] = value
-            lay.addLayout(col)
-            lay.addSpacing(18)
-        lay.addSpacing(14)
         lay.addWidget(label("Drive", muted=True))
         self.drive_box = QComboBox()
         self.drive_box.setMinimumWidth(310)
@@ -1048,7 +1149,11 @@ class Main(QMainWindow):
     def do_action(self, a):
         kind = a["kind"]
         if kind == "page":
+            if a.get("drive") and not self.busy():
+                self.drive_box.setCurrentIndex(self.drive_box.findData(a["drive"]))
             self.show_page(a["page"])
+            if a.get("scan") and not self.busy():
+                self.stack.currentWidget().scan()
         elif kind == "elevate":
             self.elevate()
         elif kind == "run":
@@ -1085,7 +1190,7 @@ class Main(QMainWindow):
         self.proc = None
         self.log(f"RESULT {title} finished with exit code {code}")
         self.refresh_drives()
-        self.flash(f"{title} finished" if code == 0 else f"{title} exited with code {code} (see Activity)",
+        self.flash(f"{title} finished" if code == 0 else f"{title} exited with code {code} (see History)",
                    theme.MINT if code == 0 else theme.AMBER)
 
     # ------------------------------------------------------------------ drives + live data
@@ -1122,12 +1227,7 @@ class Main(QMainWindow):
         self.bus.drive.emit(self.drive)
 
     def tick_metrics(self):
-        s = self.monitor.sample()
-        self.pages["dashboard"].update_metrics(s)
-        io = s["disk_read"] + s["disk_write"]
-        self.readings["cpu"].setText(f"{s['cpu']:.0f}%")
-        self.readings["ram"].setText(f"{s['ram']:.0f}%")
-        self.readings["disk"].setText(f"{engine.fmt_size(int(io))}/s")
+        self.pages["dashboard"].update_metrics(self.monitor.sample())
 
     def check_recommendations(self):
         dash = self.pages["dashboard"]
@@ -1173,7 +1273,7 @@ class Main(QMainWindow):
                 return
             except Exception:
                 self.log("ERROR\n" + traceback.format_exc())
-                self.bus.failed.emit("Something went wrong. Details are on the Activity page.")
+                self.bus.failed.emit("Something went wrong. Details are on the History page.")
                 return
             self.bus.done.emit(lambda res: (self.task_finished(), on_done(res)), result)
 
@@ -1249,7 +1349,7 @@ class Main(QMainWindow):
         self.phase.setText("Ready")
         self.phase.setStyleSheet("font-size:13px; font-weight:700")
         self.counters.setText(f"<span style='color:{theme.MUTED}'>Scans only read. Esc stops a task, "
-                              "Ctrl+1 to 6 switch pages, F5 scans.</span>")
+                              "Ctrl+1 to 7 switch pages, F5 scans.</span>")
         self.current.setText("")
         self.progress_bar.set_idle()
 
@@ -1281,6 +1381,31 @@ class Main(QMainWindow):
         e.accept()
 
 
+def selftest(app):
+    """Used by the build: open every page from the packaged files, then quit. Non-zero exit on failure."""
+    class NoLock:
+        def unlock(self):
+            pass
+    assert not QImage(os.path.join(BASE, "check.svg")).isNull(), "SVG plugin missing"
+    assert not QIcon(ICON).pixmap(32, 32).isNull(), "icon plugin missing"
+    # the trimmed build must still list processes, run tools, read output and hash files
+    assert engine.running_processes(), "tasklist failed"
+    assert engine.run_command(["cmd", "/c", "echo", "ok"], lambda line: None) == 0, "cannot run tools"
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ("a", "b"):
+            with open(os.path.join(tmp, name), "wb") as f:
+                f.write(b"x" * 100_000)
+        dupes = engine.find_duplicates(tmp, engine.Guard(engine.system_root()), threading.Event(), min_mb=0.01)
+        assert len(dupes.items) == 2, "duplicate search failed"
+    win = Main(Log(), NoLock())
+    win.settings = QSettings(os.path.join(DATA_DIR, "selftest.ini"), QSettings.IniFormat)   # leave no user settings
+    win.show()
+    for key, _ in PAGES:
+        win.show_page(key)
+        app.processEvents()
+    return 0
+
+
 def main():
     if sys.platform != "win32":
         sys.exit("Custodian runs on Windows only.")
@@ -1290,6 +1415,13 @@ def main():
     app.setApplicationVersion(VERSION)
     app.setWindowIcon(QIcon(ICON))
     theme.apply(app)
+    if "--selftest" in sys.argv:
+        try:
+            return selftest(app)
+        except Exception:      # a windowed exe would otherwise show a dialog and hang the build
+            Log()("SELFTEST FAILED\n" + traceback.format_exc())
+            return 1
+    engine.kernel32.CreateMutexW(None, False, "CustodianAppMutex")   # lets the installer see we are running
     logger = Log()
 
     def hook(kind, value, tb):

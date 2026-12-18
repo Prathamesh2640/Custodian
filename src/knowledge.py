@@ -12,8 +12,8 @@ import os
 import engine
 
 
-def page(label, name):
-    return dict(kind="page", label=label, page=name)
+def page(label, name, **where):
+    return dict(kind="page", label=label, page=name, **where)
 
 
 def open_(label, target):
@@ -38,16 +38,16 @@ GUIDE = [
     K("temp", "Quick wins", "Temporary files", "0.5 - 5 GB", "safe",
       "Windows and apps leave installers, extracted archives and logs in Temp folders. Custodian keeps "
       "anything touched in the last 24 hours so running installers are not broken.",
-      ["Close big apps first so fewer files are locked.", "Cleanup page > Scan > keep 'Safe' items ticked > Clean."],
+      ["Close big apps first so fewer files are locked.", "Clean junk page > Scan > keep 'Safe' items ticked > Clean."],
       [page("Scan for junk", "cleanup"), open_("Open my Temp folder", "%TEMP%")]),
     K("recycle", "Quick wins", "Empty the Recycle Bin", "Varies", "safe",
       "Deleted files still use space until the bin is emptied. Each drive has its own bin; USB sticks have none.",
-      ["Open the bin and restore anything you still need.", "Cleanup page lists the bin of the selected drive."],
+      ["Open the bin and restore anything you still need.", "Clean junk page lists the bin of the selected drive."],
       [open_("Open Recycle Bin", "shell:RecycleBinFolder"), page("Clean it", "cleanup")]),
     K("browsers", "Quick wins", "Browser caches", "0.5 - 4 GB", "safe",
       "Chrome, Edge, Brave, Firefox and Opera cache images and scripts per profile. Clearing the cache keeps "
       "logins, history, bookmarks and passwords.",
-      ["Close the browser completely (check the system tray).", "Cleanup page > Browsers."],
+      ["Close the browser completely (check the system tray).", "Clean junk page > Browsers."],
       [page("Scan for junk", "cleanup")]),
     K("storage_sense", "Quick wins", "Turn on Storage Sense", "Ongoing", "safe",
       "Windows' own janitor: empties Temp and the Recycle Bin on a schedule and can make OneDrive files "
@@ -113,7 +113,7 @@ GUIDE = [
        open_("Open Delivery Optimization", "ms-settings:delivery-optimization")]),
     K("update_cache", "Windows system", "Windows Update download cache", "0.2 - 5 GB", "safe",
       "SoftwareDistribution\\Download holds downloaded update packages. Clearing it also fixes some stuck updates.",
-      ["Restart as administrator.", "Cleanup page > Windows > Windows Update download cache."],
+      ["Restart as administrator.", "Clean junk page > Windows > Windows Update download cache."],
       [page("Scan for junk", "cleanup"), open_("Open Windows Update", "ms-settings:windowsupdate")]),
     K("compactos", "Windows system", "Compact OS", "2 - 4 GB", "moderate",
       "Compresses Windows system files. Tiny CPU cost on reads; worth it on small SSDs, pointless on large ones.",
@@ -133,7 +133,7 @@ GUIDE = [
            confirm="Windows reserves about 7 GB again.")]),
     K("dumps", "Windows system", "Crash dumps and error reports", "0.1 - 30 GB", "safe",
       "MEMORY.DMP, minidumps, LiveKernelReports and WER queues are only needed while diagnosing a crash.",
-      ["Cleanup page > Windows / Temp & crash dumps.", "Whole-drive search also finds *.dmp and *.hprof files."],
+      ["Clean junk page > Windows / Temp & crash dumps.", "Whole-drive search also finds *.dmp and *.hprof files."],
       [page("Scan for junk", "cleanup")]),
     K("optimize", "Windows system", "Optimize drives (TRIM / defragment)", "Speed", "safe",
       "Not a space saver, but run it after a big cleanup: SSDs get TRIM so freed blocks are reclaimed, "
@@ -162,7 +162,7 @@ GUIDE = [
       [open_("Open Installed apps", "ms-settings:appsfeatures"), open_("Classic Programs and Features", "appwiz.cpl")]),
     K("large_old", "Apps & files", "Large and forgotten files", "Varies", "moderate",
       "Videos, ISOs, archives and old installers in Downloads are usually the biggest personal space users.",
-      ["Large & old files page: set a size and 'not modified for' filter.", "Prefer Recycle Bin mode."],
+      ["Large files page: set a size and 'not modified for' filter.", "Prefer Recycle Bin mode."],
       [page("Find large files", "files")]),
     K("duplicates", "Apps & files", "Duplicate files", "Varies", "moderate",
       "Identical photos, videos and downloads saved twice. Custodian compares full content, not names, and "
@@ -194,7 +194,7 @@ GUIDE = [
     K("pkg_caches", "Developers", "Package manager caches", "1 - 20 GB", "safe",
       "Every package manager keeps a download cache. The official clean commands are the safest way. "
       "Commands for tools you have not installed simply report an error in the Log.",
-      ["Or use Cleanup page > Developer caches, which removes the same folders directly."],
+      ["Or use Clean junk page > Developer caches, which removes the same folders directly."],
       [run("npm cache clean", ["cmd", "/c", "npm cache clean --force"], confirm="Clears the npm cache."),
        run("pip cache purge", ["cmd", "/c", "pip cache purge"], confirm="Clears the pip cache."),
        run("uv cache clean", ["cmd", "/c", "uv cache clean"], confirm="Clears the uv cache."),
@@ -207,7 +207,7 @@ GUIDE = [
     K("node_modules", "Developers", "node_modules and build outputs", "1 - 50 GB", "safe",
       "Old projects keep hundreds of MB of dependencies. Custodian finds node_modules next to a package.json "
       "and test/lint caches. For bin/obj/target/dist use 'git clean -xdn' inside a repo to preview.",
-      ["Cleanup page with 'Search the whole drive' on.", "Run npm install when you return to a project."],
+      ["Clean junk page with 'Search the whole drive' on.", "Run npm install when you return to a project."],
       [page("Scan for junk", "cleanup")]),
     K("docker", "Developers", "Docker images, containers and build cache", "2 - 100 GB", "moderate",
       "Docker Desktop stores everything in one virtual disk that only grows.",
@@ -228,7 +228,7 @@ GUIDE = [
     K("android", "Developers", "Android SDK, emulators and Gradle", "5 - 40 GB", "moderate",
       "System images (1-3 GB each), unused AVDs, old Android Studio version folders and Gradle caches.",
       ["Android Studio > Device Manager: delete emulators you do not use.",
-       "SDK Manager: uninstall old platforms and system images.", "Cleanup page > Developer caches."],
+       "SDK Manager: uninstall old platforms and system images.", "Clean junk page > Developer caches."],
       [page("Scan for junk", "cleanup"), open_("Open Android SDK folder", "%LOCALAPPDATA%\\Android\\Sdk")]),
     K("models", "Developers", "AI models (Ollama, Hugging Face, LM Studio)", "5 - 200 GB", "moderate",
       "Local model files are huge. Remove models you no longer run with the tool's own command.",
@@ -237,14 +237,14 @@ GUIDE = [
       [run("ollama list", ["ollama", "list"]), open_("Open ~/.cache", "%USERPROFILE%\\.cache")]),
     K("ide", "Developers", "IDE caches", "0.5 - 10 GB", "safe",
       "VS Code, JetBrains and Android Studio caches and indexes rebuild themselves.",
-      ["JetBrains: File > Invalidate Caches also works.", "Cleanup page > Developer caches / Apps."],
+      ["JetBrains: File > Invalidate Caches also works.", "Clean junk page > Developer caches / Apps."],
       [page("Scan for junk", "cleanup")]),
 
     # ----------------------------------------------------------------- drives
     K("usb", "Removable & other drives", "USB sticks and SD cards", "Varies", "moderate",
       "Removable drives have no Recycle Bin: every deletion is permanent. Macs leave .Spotlight-V100, "
       ".Trashes and ._ files behind.",
-      ["Pick the drive, Cleanup page with whole-drive search on.", "Use Permanent mode (Recycle Bin is refused)."],
+      ["Pick the drive, Clean junk page with whole-drive search on.", "Use Permanent mode (Recycle Bin is refused)."],
       [page("Scan for junk", "cleanup")]),
     K("second_drive", "Removable & other drives", "Use the second drive", "Varies", "safe",
       "Installing apps, games and projects on D: keeps the Windows drive fast and roomy.",
@@ -262,11 +262,11 @@ def recommendations(drives, admin):
         if d.kind != "Removable" and pct < 10:
             out.append(("critical", f"{d.root[:2]} is almost full ({pct:.0f}% free)",
                         f"Only {engine.fmt_size(d.free)} left. Windows slows down and updates fail below 10%.",
-                        page("Scan this drive", "cleanup")))
+                        page("Scan this drive", "cleanup", drive=d.root, scan=True)))
         elif d.kind != "Removable" and pct < 20:
             out.append(("warn", f"{d.root[:2]} is getting full ({pct:.0f}% free)",
                         f"{engine.fmt_size(d.free)} free. Aim for at least 20% free space.",
-                        page("Scan this drive", "cleanup")))
+                        page("Scan this drive", "cleanup", drive=d.root, scan=True)))
 
     hib = engine.system_file_size("hiberfil.sys")
     if hib > 2 << 30:
@@ -302,7 +302,7 @@ def recommendations(drives, admin):
     size = _quick_size(model, limit=5000)
     if size > 1 << 30:
         out.append(("info", f"Chrome's on-device AI model uses {engine.fmt_size(size)}",
-                    "Turn off chrome://settings/ai, then remove it on the Cleanup page (Review item).",
+                    "Turn off chrome://settings/ai, then remove it on the Clean junk page (Review item).",
                     page("Scan for junk", "cleanup")))
 
     for vhd in _vhdx_files():

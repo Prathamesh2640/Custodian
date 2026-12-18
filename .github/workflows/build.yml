@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # needed to attach the exe to releases on tags
+  contents: write   # needed to create the release on tags
 
 jobs:
   build:
@@ -21,16 +21,38 @@ jobs:
           python-version: "3.12"
           cache: pip
 
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
       - name: Test and build
         shell: cmd
         run: build.bat
 
-      - name: Upload exe
+      - name: Install, self test, uninstall
+        shell: pwsh
+        run: |
+          $setup = Get-Item dist\Custodian-Setup-*.exe
+          if ("${{ github.ref_type }}" -eq "tag" -and $setup.BaseName -ne "Custodian-Setup-$('${{ github.ref_name }}'.TrimStart('v'))") {
+            throw "Tag ${{ github.ref_name }} does not match VERSION in src/main.py"
+          }
+          $args = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+          if ((Start-Process $setup -ArgumentList $args -Wait -PassThru).ExitCode) { throw "install failed" }
+          $app = "$env:ProgramFiles\Custodian\Custodian.exe"
+          if ((Start-Process $app -ArgumentList --selftest -Wait -PassThru).ExitCode) { throw "self test failed" }
+          Start-Process "$env:ProgramFiles\Custodian\unins000.exe" -ArgumentList $args -Wait
+          Start-Sleep 5
+          if (Test-Path $app) { throw "uninstall left files behind" }
+
+      - name: Upload installer
         id: upload
         uses: actions/upload-artifact@v6
         with:
-          name: Custodian
-          path: dist/Custodian.exe
+          name: Custodian-Setup
+          path: dist/Custodian-Setup-*.exe
           if-no-files-found: error
 
       # Code signing through SignPath Foundation. Skipped until the repository variable
@@ -53,6 +75,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          exe=dist/Custodian.exe
-          if [ -f signed/Custodian.exe ]; then exe=signed/Custodian.exe; fi
-          gh release create "$GITHUB_REF_NAME" "$exe" --title "Custodian $GITHUB_REF_NAME" --generate-notes
+          dir=dist
+          if ls signed/Custodian-Setup-*.exe >/dev/null 2>&1; then dir=signed; fi
+          (cd "$dir" && sha256sum Custodian-Setup-*.exe > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" "$dir"/Custodian-Setup-*.exe "$dir"/SHA256SUMS.txt \
+            --title "Custodian $GITHUB_REF_NAME" --generate-notes

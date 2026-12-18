@@ -39,6 +39,8 @@ def audit(root):
             parts = [s.lower() for s in engine.norm(p).split("\\")]
             if rule["id"] not in DEEP_IDS and set(parts) & PERSONAL:
                 problems.append(f"{rule['id']}: system rule reaches a personal folder: {p}")
+            if rule["markers"] and not any(os.path.isfile(os.path.join(os.path.dirname(p), m)) for m in rule["markers"]):
+                problems.append(f"{rule['id']}: no project file next to {p}")
             if rule["action"] == "tree" and rule["id"] in DEEP_IDS and parts[-1] not in DEEP_LEAVES:
                 problems.append(f"{rule['id']}: deep target has an unexpected name: {p}")
             if rule["action"] == "files" and rule["id"] in DEEP_IDS:

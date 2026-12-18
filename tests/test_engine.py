@@ -83,15 +83,29 @@ def main():
         open(os.path.join(tmp, ".vscode", "ext", "node_modules", "i.js"), "w").write("x")
         os.makedirs(os.path.join(proj, "__pycache__"))
         open(os.path.join(proj, "__pycache__", "m.pyc"), "wb").write(b"p" * 20)
+        # build output only counts next to its project file
+        app = os.path.join(tmp, "app")
+        for folder in (os.path.join(app, "build"), os.path.join(tmp, "album", "build")):
+            os.makedirs(folder)
+            open(os.path.join(folder, "out.bin"), "wb").write(b"b" * 30)
+        open(os.path.join(app, "build.gradle"), "w").write("")
         res = engine.ScanResult(sysroot)
         engine._deep_scan(tmp, g, threading.Event(), res)
         got = {i.rule["id"]: i for i in res.items}
         assert got["node_modules"].paths == [os.path.join(proj, "node_modules")], got["node_modules"].paths
         assert got["pycache"].size == 20
+        assert got["gradle_build"].paths == [os.path.join(app, "build")], got["gradle_build"].paths
+
+        # space map: totals roll up to the top folder, junctions are not counted
+        sizes = engine.folder_sizes(tmp, threading.Event())
+        assert sizes[tmp][0] == sum(engine.measure(os.path.join(tmp, n))[0] for n in os.listdir(tmp)), sizes[tmp]
+        assert sizes[os.path.join(tmp, "album")][:2] == [30, 1]
+        assert os.path.join(tmp, "album") in sizes[tmp][2]
 
         out = engine.clean(res.items, g, threading.Event(), log=lambda m: None)
         assert out["refused"] == 0 and out["errors"] == 0, out
         assert not os.path.exists(os.path.join(proj, "node_modules"))
+        assert os.path.exists(os.path.join(tmp, "album", "build", "out.bin"))
         assert os.path.exists(os.path.join(tmp, ".vscode", "ext", "node_modules", "i.js"))
 
         # --- clean re-checks guard: a forged item pointing at a protected folder is refused
@@ -173,7 +187,11 @@ def main():
                     parts = {s.lower() for s in engine.norm(p).split("\\")}
                     assert not parts & set(personal), (rule["id"], p)
 
-    deep_dirs = {n.lower() for r in engine.rules.DEEP_RULES if r["action"] == "tree" for n in r["paths"]}
+    deep_dirs = {n.lower() for r in engine.rules.DEEP_RULES
+                 if r["action"] == "tree" and not r["markers"] for n in r["paths"]}
+    for rule in engine.rules.DEEP_RULES:
+        if rule["markers"]:
+            assert rule["risk"] == "review", f"{rule['id']} must never be pre-selected"
     deep_files = [n.lower() for r in engine.rules.DEEP_RULES if r["action"] == "files" for n in r["paths"]]
     for name in (".git", ".svn", "src", "build", "dist", "bin", "obj", "target", "venv", ".venv", "documents",
                  "photos", "backup", "projects", ".vscode", ".idea", "data", "models", ".ssh", ".gnupg"):
@@ -184,7 +202,7 @@ def main():
                  "main.py", "package.json", "readme.md", "desktop.ini", "~notes.txt", "$data.bin"):
         assert not any(fnmatch.fnmatchcase(name, p) for p in deep_files), f"deep scan would delete {name}"
     for rule in engine.rules.DEEP_RULES:
-        if rule["id"] in ("dumps", "old_tmp", "mac_meta", "mac_forks", "node_modules"):
+        if rule["id"] in ("dumps", "old_tmp", "mac_meta", "mac_forks", "node_modules", "partial"):
             assert rule["risk"] == "review", f"{rule['id']} must never be pre-selected"
     for rule in (engine.RECYCLE_RULE, engine.FILE_RULE, engine.DUP_RULE):
         assert rule["risk"] == "review", f"{rule['id']} must never be pre-selected"

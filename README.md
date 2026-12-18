@@ -16,17 +16,18 @@ personal folders.
 
 | Page | What it does |
 |---|---|
-| **Dashboard** | Live drive gauges that light up when free space changes. Live CPU, memory and disk activity charts. Recommendations based on your machine (low space, hibernation file, page file, Windows.old, WSL disks, and more). |
-| **Cleanup** | Temp folders, Windows Update cache, crash dumps, and browser, app and developer caches (npm, pip, uv, Gradle, Maven, NuGet, JetBrains...). It can cover every user account. It also searches the whole drive for `node_modules`, `__pycache__`, test caches, dump files, Office lock files and macOS metadata. |
-| **Large & old files** | Finds the biggest files, with an optional "not modified for N days" filter. Sortable, and you can open a file before deciding. |
-| **Duplicates** | Finds files with identical content (size, then a quick hash, then a full hash). Hard links are ignored. One-click "keep oldest" or "keep newest". |
-| **Toolbox & Guide** | 36 cleaning procedures, each with its risk, typical impact, steps and one-click actions. Covers DISM component cleanup, hibernation, page file, restore points, Delivery Optimization, Compact OS, reserved storage, Docker/WSL compaction, package-manager clean commands, and more. |
-| **Activity** | Colour-coded log of every action, also saved to `%LOCALAPPDATA%\Custodian\logs`. |
+| **Home** | Drive gauges with one-click *Clean junk* and *What's using space?*, recommendations for your machine (low space, hibernation file, page file, Windows.old, WSL disks and more), and live CPU, memory and disk charts. |
+| **Clean junk** | Temp folders, Windows Update cache, crash dumps, and browser, app and developer caches (npm, pip, uv, Gradle, Maven, NuGet, JetBrains...), for one or every user account. The whole-drive search adds `node_modules`, build output (`build`, `.next`, `target`, `.venv`, only next to their project file), `__pycache__`, test caches, dump files, unfinished downloads, Office lock files and macOS metadata. |
+| **Space usage** | Which folders fill the drive, biggest first, as far down as you want to open. Look only. |
+| **Large files** | The biggest files, with an optional "not modified for N days" filter. Sortable, and you can open a file before deciding. |
+| **Duplicates** | Files with identical content (size, then a quick hash, then a full hash). Hard links are ignored. One-click "keep oldest" or "keep newest". |
+| **Tools & guide** | 36 cleaning procedures, each with its risk, typical impact, steps and one-click actions: DISM component cleanup, hibernation, page file, restore points, Compact OS, Docker/WSL compaction and more. |
+| **History** | Colour-coded log of every action, also saved to `%LOCALAPPDATA%\Custodian\logs`. |
 
 **Always available:**
 - **Stop** button (Esc) during any scan or clean.
-- **Delete mode** per page: *Permanent* (frees space now) or *Recycle Bin* (recoverable).
-- Keyboard shortcuts: Ctrl+1–6 switch pages, F5 scans.
+- **Move to Recycle Bin** tick box: recoverable when ticked, frees space at once when not.
+- Keyboard shortcuts: Ctrl+1–7 switch pages, F5 scans.
 
 ## Guard rails
 
@@ -46,17 +47,22 @@ personal folders.
 - Recycle Bin mode is refused on drives that have no Recycle Bin (USB sticks).
 - Handles paths longer than 260 characters and read-only files. Runs as a single instance and keeps a crash log.
 
-## Download and run
+## Install
 
-Download `Custodian.exe` from the [latest release](https://github.com/Prathamesh2640/Custodian/releases/latest)
-and run it. It needs no installation and no Python.
+Download `Custodian-Setup-x.y.z.exe` from the [latest release](https://github.com/Prathamesh2640/Custodian/releases/latest)
+and run it. The installer contains everything (no Python or anything else to install) and:
 
-It starts without admin rights, so there is no UAC prompt. Click **Restart as administrator** in the sidebar
-to clean Windows folders and other accounts, and to run system procedures.
+- installs to `Program Files\Custodian` (asks for administrator once);
+- adds a Start menu entry and, if ticked, a desktop icon;
+- if ticked, adds Custodian to `PATH`, so `custodian` works in a terminal and in Win+R;
+- can be removed from *Settings > Apps*.
 
-> **"Windows protected your PC"?** Releases are not code-signed yet (see *Code signing policy*), so Windows
-> SmartScreen asks once for any downloaded copy. Click **More info → Run anyway**, or right-click the file →
-> **Properties** → tick **Unblock**. Building from source avoids the prompt entirely.
+The app itself starts without admin rights. Click **Restart as administrator** in the sidebar to clean Windows
+folders and other accounts, and to run system procedures.
+
+> **"Windows protected your PC" when running the setup?** Releases are not code-signed yet (see *Code signing
+> policy*), so Windows SmartScreen asks once for the downloaded setup. Click **More info → Run anyway**. The
+> installed app opens without the warning. `SHA256SUMS.txt` on the release page lets you check the download.
 
 ## Build from source
 
@@ -66,10 +72,11 @@ Requires Windows and Python 3.12.
 build.bat
 ```
 
-The script:
+Needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`). The script:
 1. Creates `.venv` and installs `requirements.txt`.
 2. Runs `tests\test_engine.py`. The build stops if any guard-rail test fails.
-3. Produces `dist\Custodian.exe` with an icon and version information.
+3. Builds the app folder `dist\Custodian` and checks it with `Custodian.exe --selftest`.
+4. Produces `dist\Custodian-Setup-x.y.z.exe`. The version comes from `VERSION` in `src\main.py`.
 
 Run from source instead:
 
@@ -92,7 +99,8 @@ src/
 tests/
   test_engine.py guard-rail and deletion checks
 packaging/
-  version_info.txt  exe version resource
+  custodian.spec    PyInstaller build, with the unused parts of Qt left out
+  installer.iss     Inno Setup installer: shortcuts, PATH, uninstall
 ```
 
 To add a cleanup target, add a rule in `src/rules.py`. Every path a rule produces still has to pass the guard rails.
@@ -106,7 +114,7 @@ Once approved:
 - Only builds made by this repository's GitHub Actions workflow, from a `v*` tag, are submitted for signing.
   Nothing built on a personal machine is signed.
 - Each signing request needs manual approval by a maintainer.
-- Every release lists its commit, and the workflow file shows exactly how the exe was built.
+- Every release lists its commit, and the workflow file shows exactly how the installer was built.
 
 | Role | Members |
 |---|---|
@@ -122,7 +130,7 @@ Logs stay on your PC in `%LOCALAPPDATA%\Custodian\logs`.
 - the variables `SIGNPATH_PROJECT_SLUG` and `SIGNPATH_POLICY_SLUG`, if they are not `Custodian` and `release-signing`.
 
 The next tagged release is then signed automatically.
-In the SignPath project, set the artifact configuration to a ZIP file containing `Custodian.exe`.
+In the SignPath project, set the artifact configuration to a ZIP file containing `Custodian-Setup-*.exe`.
 
 ## License
 
