@@ -167,6 +167,33 @@ def main():
         assert out["skipped"] == 1 and os.path.exists(big), out
         assert engine.scan_files(tmp, g, threading.Event(), min_mb=1, older_days=30).items == []
 
+    # --- automatic detection: only real caches and superseded versions
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = engine.long_name(tmp)
+
+        def make(rel, text="x"):
+            path = os.path.join(tmp, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").write(text)
+
+        for rel in ("local\\Notes\\GPUCache\\a", "local\\Notes\\Cache\\Cache_Data\\a", "local\\Notes\\Local Storage\\a",
+                    "local\\Game\\Cache\\savegame", "local\\Temp\\x\\GPUCache\\a", "local\\Chat\\Update.exe",
+                    "local\\Chat\\app-1.9.0\\chat.exe", "local\\Chat\\app-1.10.0\\chat.exe",
+                    "local\\Chat\\packages\\Chat-1.9.0-full.nupkg", "local\\Chat\\packages\\Chat-1.10.0-full.nupkg",
+                    "home\\.vscode\\extensions\\a.tool-1.0.0\\f", "home\\.vscode\\extensions\\a.tool-2.0.0\\f",
+                    "home\\.vscode\\extensions\\b.solo-1.0.0\\f"):
+            make(rel)
+        make("home\\.vscode\\extensions\\extensions.json", '[{"relativeLocation": "a.tool-2.0.0"}]')
+        env = {"%LOCALAPPDATA%": os.path.join(tmp, "local"), "%APPDATA%": os.path.join(tmp, "roaming"),
+               "%USERPROFILE%": os.path.join(tmp, "home")}
+        got = {r["id"]: (r, [os.path.relpath(p, tmp) for p in paths])
+               for r, paths in engine.detect.find(env, set(), threading.Event())}
+        assert got["auto_webcache"][1] == ["local\\Notes\\Cache", "local\\Notes\\GPUCache"], got["auto_webcache"][1]
+        assert "notes.exe" in got["auto_webcache"][0]["procs"]
+        assert got["auto_oldver"][1] == ["local\\Chat\\app-1.9.0"], got["auto_oldver"][1]
+        assert got["auto_oldpkg"][1] == ["local\\Chat\\packages\\Chat-1.9.0-full.nupkg"]
+        assert got["auto_oldext"][1] == ["home\\.vscode\\extensions\\a.tool-1.0.0"], got["auto_oldext"][1]
+
     # --- rule table audit: no rule can reach personal files or folders
     personal = ("desktop", "documents", "downloads", "pictures", "videos", "music", "onedrive", "favorites",
                 "contacts", "saved games")

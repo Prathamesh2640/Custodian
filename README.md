@@ -17,7 +17,7 @@ personal folders.
 | Page | What it does |
 |---|---|
 | **Home** | Drive gauges with one-click *Clean junk* and *What's using space?*, recommendations for your machine (low space, hibernation file, page file, Windows.old, WSL disks and more), and live CPU, memory and disk charts. |
-| **Clean junk** | Temp folders, Windows Update cache, crash dumps, and browser, app and developer caches (npm, pip, uv, Gradle, Maven, NuGet, JetBrains...), for one or every user account. The whole-drive search adds `node_modules`, build output (`build`, `.next`, `target`, `.venv`, only next to their project file), `__pycache__`, test caches, dump files, unfinished downloads, Office lock files and macOS metadata. |
+| **Clean junk** | Temp folders, Windows Update cache, crash dumps, and browser, app and developer caches (npm, pip, uv, Gradle, Maven, NuGet, JetBrains...), for one or every user account. It also finds junk without a per-app list: web caches of any Chromium or Electron app, old app versions left by updaters, and superseded editor extensions. The whole-drive search adds `node_modules`, build output (`build`, `.next`, `target`, `.venv`, only next to their project file), `__pycache__`, test caches, dump files, unfinished downloads, Office lock files and macOS metadata. |
 | **Space usage** | Which folders fill the drive, biggest first, as far down as you want to open. Look only. |
 | **Large files** | The biggest files, with an optional "not modified for N days" filter. Sortable, and you can open a file before deciding. |
 | **Duplicates** | Files with identical content (size, then a quick hash, then a full hash). Hard links are ignored. One-click "keep oldest" or "keep newest". |
@@ -41,6 +41,7 @@ personal folders.
 - Deleting is limited to the drive that was scanned. Changing the drive clears the results.
   Network and optical drives are not offered.
 - Caches of running apps (Chrome, VS Code, Gradle...) are blocked. This is checked again at clean time.
+- Automatic findings are limited to folder layouts only browser engines create, and to versions that a newer one has replaced.
 - Temp and log folders keep files changed in the last 24 hours.
 - Large files and duplicates are only removed if their size and timestamp still match the scan.
   At least one copy of every duplicate set is always kept.

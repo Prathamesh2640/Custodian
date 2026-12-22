@@ -9,6 +9,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+import detect  # noqa: E402
 import engine  # noqa: E402
 import rules  # noqa: E402
 
@@ -39,6 +40,8 @@ def audit(root):
             parts = [s.lower() for s in engine.norm(p).split("\\")]
             if rule["id"] not in DEEP_IDS and set(parts) & PERSONAL:
                 problems.append(f"{rule['id']}: system rule reaches a personal folder: {p}")
+            if rule["id"] == "auto_webcache" and not detect.is_web_cache(p):
+                problems.append(f"{rule['id']}: not a web cache folder: {p}")
             if rule["markers"] and not any(os.path.isfile(os.path.join(os.path.dirname(p), m)) for m in rule["markers"]):
                 problems.append(f"{rule['id']}: no project file next to {p}")
             if rule["action"] == "tree" and rule["id"] in DEEP_IDS and parts[-1] not in DEEP_LEAVES:

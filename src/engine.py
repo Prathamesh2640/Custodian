@@ -31,6 +31,7 @@ import winreg
 from ctypes import wintypes
 from dataclasses import dataclass, field
 
+import detect
 import rules
 
 REPARSE = stat.FILE_ATTRIBUTE_REPARSE_POINT
@@ -608,13 +609,12 @@ def scan(root, guard, cancel, progress=lambda text, frac=None: None, deep=True, 
         profiles = [p for p in user_profiles(all_users and admin) if norm(p.path).startswith(guard.root)]
         many = len(profiles) > 1
         jobs = [(r, p) for r in rules.SYSTEM_RULES for p in (profiles if is_user_rule(r) else [None])]
-        for n, (rule, prof) in enumerate(jobs):
-            who = f" for {prof.name}" if prof and many else ""
-            progress(f"Checking {rule['label']}{who}", n / len(jobs) * (0.4 if deep else 1))
-            paths = [p for t in rule["paths"] for p in expand(t, prof)
-                     if not guard.check(p, is_file=rule["action"] == "files")]
+        claimed = set()                    # folders a fixed rule owns; automatic detection skips them
+
+        def consider(rule, paths, prof):
+            paths = [p for p in paths if not guard.check(p, is_file=rule["action"] == "files")]
             if not paths:
-                continue
+                return
             item = Item(rule, paths, user=prof.name if prof and many else "",
                         other_user=bool(prof and not prof.current))
             for p in paths:
@@ -622,13 +622,29 @@ def scan(root, guard, cancel, progress=lambda text, frac=None: None, deep=True, 
                 item.size += s
                 item.files += f
             if item.size <= 0:
-                continue
+                return
             busy = sorted(set(rule["procs"]) & running)
             if (rule["admin"] or item.other_user) and not admin:
                 item.blocked = "Needs administrator"
             elif busy:
                 item.blocked = "Close " + ", ".join(busy) + " first"
             add(item)
+
+        for n, (rule, prof) in enumerate(jobs):
+            who = f" for {prof.name}" if prof and many else ""
+            progress(f"Checking {rule['label']}{who}", n / len(jobs) * (0.3 if deep else 1))
+            paths = [p for t in rule["paths"] for p in expand(t, prof)]
+            claimed.update(map(norm, paths))
+            consider(rule, paths, prof)
+
+        if deep:
+            progress("Looking for app caches and old versions", None)
+            for prof in profiles:
+                if prof.current or admin:
+                    for rule, paths in detect.find(prof.env, claimed, cancel):
+                        consider(rule, paths, prof)
+                    if cancel.is_set():
+                        raise Cancelled
 
     if deep:
         progress(f"Searching {root} for project and system leftovers", None)
