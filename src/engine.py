@@ -8,11 +8,14 @@ Guard rails enforced in this module (the UI cannot bypass them):
   * paths that pass through a junction or symlink are refused; links found while
     deleting are never followed and never removed
   * deletions stay on the drive that was scanned; network and optical drives are not offered
-  * rules whose app is running are skipped (re-checked at clean time)
+  * rules whose app is running are skipped (re-checked at clean time); if Windows cannot
+    say what is running, every rule that depends on it is skipped
   * per-rule minimum file age keeps files that are in use by installers
   * personal files (large/old files, duplicates) are only removed if size and timestamp
-    still match the scan; at least one copy of every duplicate set is always kept
-  * Recycle Bin mode is refused on drives that have no Recycle Bin (USB sticks)
+    still match the scan; at least one copy of every duplicate set is always kept, and it
+    is compared byte for byte right before another copy is removed
+  * Recycle Bin mode is refused on drives that have no Recycle Bin (USB sticks), and
+    never empties the Recycle Bin
   * long paths (>260 chars) are handled with the \\\\?\\ prefix
 """
 import ctypes
@@ -37,6 +40,8 @@ import rules
 REPARSE = stat.FILE_ATTRIBUTE_REPARSE_POINT
 READONLY = stat.FILE_ATTRIBUTE_READONLY
 SYSTEM = stat.FILE_ATTRIBUTE_SYSTEM
+# OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS: reading such a file downloads it from the cloud
+ONLINE_ONLY = stat.FILE_ATTRIBUTE_OFFLINE | 0x40000 | 0x400000
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -110,12 +115,13 @@ def relaunch_as_admin():
 
 
 def running_processes():
+    """Lower-case names of running programs, or None when Windows could not list them."""
     try:
-        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True,
-                             creationflags=NO_WINDOW, timeout=30).stdout
+        out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, errors="replace",
+                             check=True, creationflags=NO_WINDOW, timeout=30).stdout
     except (OSError, subprocess.SubprocessError):
-        return set()
-    return {line.split('","')[0].strip('"').lower() for line in out.splitlines() if line.startswith('"')}
+        return None
+    return {line.split('","')[0].strip('"').lower() for line in out.splitlines() if line.startswith('"')} or None
 
 
 def system_root():
@@ -623,9 +629,11 @@ def scan(root, guard, cancel, progress=lambda text, frac=None: None, deep=True, 
                 item.files += f
             if item.size <= 0:
                 return
-            busy = sorted(set(rule["procs"]) & running)
+            busy = sorted(set(rule["procs"]) & (running or set()))
             if (rule["admin"] or item.other_user) and not admin:
                 item.blocked = "Needs administrator"
+            elif rule["procs"] and running is None:
+                item.blocked = "Could not check which apps are running. Scan again"
             elif busy:
                 item.blocked = "Close " + ", ".join(busy) + " first"
             add(item)
@@ -794,13 +802,14 @@ def find_duplicates(root, guard, cancel, min_mb=1, progress=lambda text, frac=No
     """Files with identical content: grouped by size, then first 64 KB hash, then full hash.
 
     Hard links to the same file are not duplicates (deleting one frees nothing) and are merged.
+    Online-only cloud files are left out: hashing would download them and they use no disk space.
     """
     t0 = time.monotonic()
     min_size = max(1, int(min_mb * (1 << 20)))
     by_size = {}
     progress("Listing files", None)
     for path, st in iter_drive(root, cancel, stats, lambda p, n: n in DUP_SKIP_DIRS):
-        if st.st_size >= min_size and not st.st_file_attributes & SYSTEM:
+        if st.st_size >= min_size and not st.st_file_attributes & (SYSTEM | ONLINE_ONLY):
             by_size.setdefault(st.st_size, []).append((path, st.st_mtime))
 
     candidates = [(s, v) for s, v in by_size.items() if len(v) > 1]
@@ -877,6 +886,12 @@ def clean(items, guard, cancel, progress=lambda text, frac=None: None, log=print
         out["refused"] = len(items)
         return out
 
+    if recycle:                 # emptying the bin is permanent, which this mode promises not to do
+        for i in [i for i in items if i.rule["action"] == "recyclebin"]:
+            items.remove(i)
+            log(f"SKIPPED {i.label}: emptying it is permanent. Untick Move to Recycle Bin to empty it")
+            out["skipped"] += 1
+
     # duplicates: never remove every copy
     selected = {os.path.normcase(i.paths[0]) for i in items if i.group}
     by_group = {}
@@ -904,7 +919,11 @@ def clean(items, guard, cancel, progress=lambda text, frac=None: None, log=print
             break
         rule = item.rule
         progress(f"{'Recycling' if recycle else 'Deleting'} {item.label}", done / total)
-        busy = sorted(set(rule["procs"]) & running)
+        if rule["procs"] and running is None:
+            log(f"SKIPPED {item.label}: could not check which apps are running")
+            out["skipped"] += 1
+            continue
+        busy = sorted(set(rule["procs"]) & (running or set()))
         if busy:
             log(f"SKIPPED {item.label}: {', '.join(busy)} is running")
             out["skipped"] += 1
@@ -939,7 +958,7 @@ def clean(items, guard, cancel, progress=lambda text, frac=None: None, log=print
                         out["refused"] += 1
                         continue
                     if action == "userfile":
-                        _clean_user_file(item, p, selected, recycle, out, stats, log, err)
+                        _clean_user_file(item, p, selected, recycle, cancel, out, stats, log, err)
                     elif recycle:
                         size, n = measure(p, cancel, rule["min_age"])
                         if action == "files" and not n:
@@ -972,7 +991,7 @@ def clean(items, guard, cancel, progress=lambda text, frac=None: None, log=print
             log("Stopped by user.")
             break
         gained = out["freed"] + out["moved"] - before[0]
-        log(f"{'RECYCLED' if recycle and action != 'recyclebin' else 'CLEANED'} {item.label}: "
+        log(f"{'RECYCLED' if recycle else 'CLEANED'} {item.label}: "
             f"{fmt_size(gained)} in {out['files'] - before[1]:,} files, "
             f"{out['errors'] - before[2]:,} locked/denied  [{item.where}]")
         done += item.size
@@ -980,7 +999,7 @@ def clean(items, guard, cancel, progress=lambda text, frac=None: None, log=print
     return out
 
 
-def _clean_user_file(item, p, selected, recycle, out, stats, log, err):
+def _clean_user_file(item, p, selected, recycle, cancel, out, stats, log, err):
     try:
         st = os.lstat(lp(p))
     except OSError:
@@ -990,9 +1009,8 @@ def _clean_user_file(item, p, selected, recycle, out, stats, log, err):
         out["skipped"] += 1
         return
     if item.group:
-        survivors = [q for q in item.peers if os.path.normcase(q) not in selected and _same_size(q, item.size)]
-        if not survivors:
-            log(f"KEPT {p}: no other copy of this file would remain")
+        if not any(os.path.normcase(q) not in selected and _same_content(p, q, cancel) for q in item.peers):
+            log(f"KEPT {p}: no identical copy of this file would remain")
             out["skipped"] += 1
             return
     if recycle:
@@ -1013,9 +1031,22 @@ def _clean_user_file(item, p, selected, recycle, out, stats, log, err):
     stats.deleted += 1
 
 
-def _same_size(path, size):
+def _same_content(a, b, cancel):
+    """True if a and b are separate local files with identical bytes. Not filecmp: it caches by size and time."""
     try:
-        return os.lstat(lp(path)).st_size == size
+        sa, sb = os.stat(lp(a)), os.stat(lp(b))
+        if (sa.st_size != sb.st_size or os.path.samestat(sa, sb)        # samestat: b leads back to a itself
+                or (sa.st_file_attributes | sb.st_file_attributes) & ONLINE_ONLY):
+            return False
+        with open(lp(a), "rb") as fa, open(lp(b), "rb") as fb:
+            while True:
+                if cancel.is_set():
+                    raise Cancelled
+                chunk = fa.read(1 << 20)
+                if chunk != fb.read(1 << 20):
+                    return False
+                if not chunk:
+                    return True
     except OSError:
         return False
 
