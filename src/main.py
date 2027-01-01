@@ -223,10 +223,14 @@ class ResultsPage(Page):
             return
         if not win.drive or win.drive.root != self.result.root:
             return self.clear("Drive changed. Scan again before deleting.")
-        items = self.checked()
-        if not items:
+        checked = self.checked()
+        if not checked:
             return
         recycle = self.bar.use_recycle
+        # emptying the bin is permanent, so the engine skips it in Recycle Bin mode
+        items = [i for i in checked if not (recycle and i.rule["action"] == "recyclebin")]
+        if not items:
+            return win.flash("Untick Move to Recycle Bin to empty the Recycle Bin", theme.AMBER)
         size = sum(i.size for i in items)
         personal = any(i.rule["action"] == "userfile" for i in items)
         review = [i for i in items if i.rule["risk"] != rules.SAFE and i.rule["action"] != "userfile"]
@@ -236,6 +240,8 @@ class ResultsPage(Page):
         if recycle:
             lines.append(f"<span style='color:{c.MINT}'><b>Recycle Bin mode</b></span>: everything stays recoverable. "
                          "Free space only goes up after you empty the bin.")
+            if len(items) < len(checked):
+                lines.append("The ticked <b>Recycle Bin</b> row is skipped, because emptying it is permanent.")
         else:
             lines.append(f"<span style='color:{c.RED}'><b>Permanent mode</b></span>: removed immediately and "
                          "cannot be recovered.")
@@ -260,7 +266,7 @@ class ResultsPage(Page):
 
         def job():
             before = engine.free_space(root)
-            out = engine.clean(items, guard, win.cancel, win.progress, win.log, recycle, win.stats)
+            out = engine.clean(checked, guard, win.cancel, win.progress, win.log, recycle, win.stats)
             out["gained"] = engine.free_space(root) - before
             return out
         win.run_task("Recycling" if recycle else "Cleaning", job, self.cleaned)

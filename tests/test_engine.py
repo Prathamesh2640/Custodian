@@ -5,9 +5,115 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import engine  # noqa: E402
+
+
+running_processes = engine.running_processes
+
+
+def check_deletion_safety(g):
+    """Temp files only. The Recycle Bin calls and the process list are mocked."""
+    ev = threading.Event()
+    log = []
+
+    # --- Recycle Bin mode never empties the bin, and the dialog does not count it
+    bin_item = engine.Item(engine.RECYCLE_RULE, [g.root], 5000, 3)
+    with mock.patch.object(engine, "empty_recycle_bin", return_value=True) as empty, \
+            mock.patch.object(engine, "has_recycle_bin", return_value=True):
+        out = engine.clean([bin_item], g, ev, log=log.append, recycle=True)
+        assert not empty.called and out["skipped"] == 1 and out["freed"] == out["files"] == 0, out
+        assert any("SKIPPED Recycle Bin" in m for m in log), log
+        out = engine.clean([bin_item], g, ev, log=log.append)
+        assert empty.called and out["freed"] == 5000, out
+
+    import main as ui
+    other = engine.Item(dict(engine.RECYCLE_RULE, action="files", label="Other"), ["x"], 1024, 1)
+
+    def dialog_text(checked, recycle):
+        win = mock.Mock(drive=SimpleNamespace(root="C:\\"))
+        win.busy.return_value = False
+        page = SimpleNamespace(win=win, result=SimpleNamespace(root="C:\\"), guard=None, checked=lambda: checked,
+                               bar=SimpleNamespace(use_recycle=recycle))
+        with mock.patch.object(ui, "ConfirmDialog") as dlg:
+            dlg.return_value.exec.return_value = False
+            ui.ResultsPage.delete_selected(page)
+        assert not win.run_task.called
+        return "".join(dlg.call_args.args[2]) if dlg.called else None
+    text = dialog_text([bin_item, other], True)
+    assert "<b>1</b> item(s)" in text and "1.0 KB" in text and "row is skipped" in text, text
+    text = dialog_text([bin_item, other], False)
+    assert "<b>2</b> item(s)" in text and "row is skipped" not in text, text
+    assert dialog_text([bin_item], True) is None
+
+    # --- an unknown process list is not an empty one
+    for fail in (dict(side_effect=subprocess.TimeoutExpired("tasklist", 30)),
+                 dict(side_effect=subprocess.CalledProcessError(1, "tasklist")),
+                 dict(return_value=SimpleNamespace(stdout=""))):
+        with mock.patch.object(engine.subprocess, "run", **fail):
+            assert running_processes() is None, fail
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = engine.long_name(tmp)
+
+        def make(rel, data):
+            path = os.path.join(tmp, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+            return path
+
+        locked, free = make("app\\cache\\a", b"a" * 10), make("plain\\cache\\b", b"b" * 10)
+        app_rule = engine.rules.R("app", "T", "App cache", [os.path.dirname(locked)], procs=["app.exe"])
+        plain_rule = engine.rules.R("plain", "T", "Plain cache", [os.path.dirname(free)])
+        with mock.patch.object(engine, "running_processes", return_value=None):
+            with mock.patch.object(engine.rules, "SYSTEM_RULES", [app_rule, plain_rule]), \
+                    mock.patch.object(engine, "recycle_bin_size", return_value=(0, 0)):
+                found = engine.scan(engine.system_root(), g, ev, deep=False, admin=False).items
+            assert [bool(i.blocked) for i in found] == [True, False], found
+            items = [engine.Item(r, r["paths"], 10, 1) for r in (app_rule, plain_rule)]
+            out = engine.clean(items, g, ev, log=log.append)
+        assert out["skipped"] == 1 and os.path.exists(locked) and not os.path.exists(free), out
+
+        # --- a duplicate goes only if the copy that stays still has the same bytes
+        old = time.time() - 86400
+        keep, extra = make("dup\\1\\f", b"d" * 50_000), make("dup\\2\\f", b"d" * 50_000)
+        for p in (keep, extra):
+            os.utime(p, (old, old))
+        dup = [i for i in engine.find_duplicates(os.path.join(tmp, "dup"), g, ev, min_mb=0.01).items
+               if i.paths == [extra]]
+        make("dup\\1\\f", b"d" * 49_999 + b"!")          # same size and time, different content
+        os.utime(keep, (old, old))
+        out = engine.clean(dup, g, ev, log=log.append)
+        assert out["skipped"] == 1 and os.path.exists(extra), out
+        os.unlink(keep)
+        os.link(extra, keep)                              # the "other copy" is the file itself
+        assert not engine._same_content(extra, keep, ev)
+        os.unlink(keep)
+        make("dup\\1\\f", b"d" * 50_000)
+        out = engine.clean(dup, g, ev, log=log.append)
+        assert out["files"] == 1 and os.path.exists(keep) and not os.path.exists(extra), out
+
+        # --- online-only files are never opened by the duplicate search
+        cloud = make("cloud\\1\\f", b"c" * 50_000)
+        make("cloud\\2\\f", b"c" * 50_000)
+        subprocess.run(["attrib", "+O", cloud], check=True, capture_output=True)
+        with mock.patch.object(engine, "_digest", side_effect=AssertionError("read an online-only file")):
+            assert engine.find_duplicates(os.path.join(tmp, "cloud"), g, ev, min_mb=0.01).items == []
+        assert engine.ONLINE_ONLY == 0x1000 | 0x40000 | 0x400000
+
+        # --- large files: refused files never take a slot, and files that cannot make the list are not checked
+        paths = [make(f"big\\{n}", b"x" * (n << 20)) for n in (1, 2, 3, 4)]
+        guard = mock.Mock()
+        guard.check.side_effect = lambda p, is_file=False: "refused" if p == paths[3] else None
+        listing = [(p, os.lstat(p)) for p in reversed(paths)]
+        with mock.patch.object(engine, "iter_drive", return_value=listing):
+            res = engine.scan_files(tmp, guard, ev, min_mb=1, limit=2)
+        assert [i.paths[0] for i in res.items] == [paths[2], paths[1]], res.items
+        assert guard.check.call_count == 3, guard.check.call_args_list
 
 
 def main():
@@ -110,7 +216,8 @@ def main():
 
         # --- clean re-checks guard: a forged item pointing at a protected folder is refused
         forged = engine.Item(dict(res.items[0].rule, action="contents", procs=[], admin=False), [home])
-        out = engine.clean([forged], g, threading.Event(), log=lambda m: None)
+        with mock.patch.object(engine, "delete_tree", side_effect=AssertionError("guard let a protected folder through")):
+            out = engine.clean([forged], g, threading.Event(), log=lambda m: None)
         assert out["refused"] == 1 and out["freed"] == 0, out
 
     # --- other accounts: their profile folders are protected, their caches expand per account
@@ -166,6 +273,8 @@ def main():
         out = engine.clean(res.items, g, threading.Event(), log=lambda m: None)
         assert out["skipped"] == 1 and os.path.exists(big), out
         assert engine.scan_files(tmp, g, threading.Event(), min_mb=1, older_days=30).items == []
+
+    check_deletion_safety(g)
 
     # --- automatic detection: only real caches and superseded versions
     with tempfile.TemporaryDirectory() as tmp:
@@ -239,4 +348,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # a fixed process list keeps the result independent of this PC; the packaged self test runs the real one
+    with mock.patch.object(engine, "running_processes", return_value={"explorer.exe"}):
+        main()
