@@ -105,6 +105,16 @@ def check_deletion_safety(g):
             assert engine.find_duplicates(os.path.join(tmp, "cloud"), g, ev, min_mb=0.01).items == []
         assert engine.ONLINE_ONLY == 0x1000 | 0x40000 | 0x400000
 
+        # --- large files: refused files never take a slot, and files that cannot make the list are not checked
+        paths = [make(f"big\\{n}", b"x" * (n << 20)) for n in (1, 2, 3, 4)]
+        guard = mock.Mock()
+        guard.check.side_effect = lambda p, is_file=False: "refused" if p == paths[3] else None
+        listing = [(p, os.lstat(p)) for p in reversed(paths)]
+        with mock.patch.object(engine, "iter_drive", return_value=listing):
+            res = engine.scan_files(tmp, guard, ev, min_mb=1, limit=2)
+        assert [i.paths[0] for i in res.items] == [paths[2], paths[1]], res.items
+        assert guard.check.call_count == 3, guard.check.call_args_list
+
 
 def main():
     sysroot = engine.system_root()

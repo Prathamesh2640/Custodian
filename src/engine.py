@@ -555,8 +555,8 @@ def iter_drive(start, cancel, stats=_NULL_STATS, on_dir=None):
 
     on_dir(path, lower_name) may return True to not descend into that folder.
     """
-    start_n = norm(start).rstrip("\\") + "\\"
-    stack = [lp(start)]
+    top = lp(start)
+    stack = [top]
     while stack:
         if cancel.is_set():
             raise Cancelled
@@ -569,7 +569,7 @@ def iter_drive(start, cancel, stats=_NULL_STATS, on_dir=None):
         except OSError:
             stats.errors += 1
             continue
-        top_level = norm(unlp(folder)).rstrip("\\") + "\\" == start_n
+        top_level = folder == top
         for e in entries:
             try:
                 st = e.stat(follow_symlinks=False)
@@ -765,14 +765,16 @@ def scan_files(root, guard, cancel, min_mb=100, older_days=0, limit=2000, stats=
             continue
         if older_days and st.st_mtime > cutoff:
             continue
+        entry = (st.st_size, path, st.st_mtime)
+        if len(heap) >= limit and entry <= heap[0]:
+            continue                            # cannot make the list: skip the much slower guard check
         if guard.check(path, is_file=True):
             continue
-        entry = (st.st_size, path, st.st_mtime)
         if len(heap) < limit:
             heapq.heappush(heap, entry)
             stats.found += st.st_size
             stats.found_items += 1
-        elif entry > heap[0]:
+        else:
             stats.found += st.st_size - heap[0][0]
             heapq.heapreplace(heap, entry)
     res = ScanResult(root, [Item(FILE_RULE, [p], s, 1, mtime=m) for s, p, m in sorted(heap, reverse=True)])
